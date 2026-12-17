@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Riwayat Stand PQA – Admin data</title>
+<meta name="theme-color" content="#0f3d2e">
+<style>
+/* Admin: ganti Master Data. Langkah 1 masuk, 2 pilih file, 3 cek kolom, 4 proses, 5 unggah. */
+:root{color-scheme:light dark;--bg:light-dark(#eef3ef,#0b1410);--card:light-dark(#fff,#13201a);--ink:light-dark(#0d1a14,#e7f0ea);--mut:light-dark(#4d5f55,#9db3a6);--line:light-dark(#d5e0d8,#26372e);--g2:light-dark(#1d7a52,#4cc38a);--bad:light-dark(#b3261e,#ff8a80)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","Noto Sans JP",sans-serif}
+header{background:#0f3d2e;color:#fff;padding:14px max(4vw,14px)}header h1{margin:0;font-size:22px}
+.jp{font-size:12px;color:var(--mut)}header .jp{color:#cfe5d8}
+main{max-width:900px;margin:0 auto;padding:14px max(4vw,14px) 40px}
+section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+h2{font-size:17px;margin:0 0 8px}
+input,select,button{font:inherit;font-size:16px;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:6px 10px}
+button{cursor:pointer;background:#0f3d2e;color:#fff;border:0;padding:8px 16px}button.sec{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+button:disabled{opacity:.5}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px}
+table{width:100%;border-collapse:collapse;font-size:14px}td{padding:4px 6px;border-bottom:1px solid var(--line)}td select{width:100%;min-height:36px;font-size:14px}
+.req td:first-child::after{content:" *";color:var(--bad)}.miss td{background:light-dark(#fde3e1,#3d1715)}
+.scroll{overflow:auto;max-height:420px}
+progress{width:100%;height:14px}.msg{font-size:14px;color:var(--mut);white-space:pre-wrap}.err{color:var(--bad)}
+</style>
+</head>
+<body>
+<header><h1>Admin data</h1></header>
+<main>
+<section id="s1"><h2>1. Masuk sebagai admin</h2>
+<div class="grid"><input id="uid" placeholder="ID" autocomplete="username"><input id="upw" type="password" placeholder="Sandi" autocomplete="current-password"><button id="loginBtn" type="button">Masuk</button></div>
+<p class="msg" id="m1"></p><button id="outBtn" class="sec" type="button" hidden>Keluar</button></section>
+<section><h2>2. Pilih file Master Data</h2>
+<p class="msg">CSV / TXT (tab) disarankan untuk file besar (sampai ±1 GB, dibaca bertahap). XLSX hanya untuk file kecil (&lt; 100 MB).</p>
+<input type="file" id="file" accept=".csv,.tsv,.txt,.xlsx,.xls"><p class="msg" id="m2"></p></section>
+<section id="s3" hidden><h2>3. Cek kolom</h2>
+<p class="note" id="miss"></p><div class="scroll"><table id="map"></table></div></section>
+<section id="s4" hidden><h2>4. Proses</h2>
+<button id="runBtn" type="button">Proses file</button> <progress id="pg" value="0" max="1"></progress><p class="msg" id="m4"></p></section>
+<section id="s5" hidden><h2>5. Simpan</h2>
+<button id="upBtn" type="button">Unggah ke server (ganti data)</button>
+<p class="msg" id="m5"></p></section>
+
+</main>
+<script src="config.js"></script><script src="fields.js"></script><script src="common.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let FILE=null,HEAD=[],MAP={},RESULT=null;const MAXROWS=15000;
+/* Hanya Stand yang umurnya <= 48 bulan dari Tgl Tanam (dihitung pada hari unggah). */
+const MAXAGE=48,TODAY=isoDate(new Date());
+function monthsBetween(a,b){const x=a.split('-').map(Number),y=b.split('-').map(Number);if(x.length<3||y.length<3)return 0;return (y[0]-x[0])*12+(y[1]-x[1])-(y[2]<x[2]?1:0)}
+function showSess(){const s=getSession();$('outBtn').hidden=!s;$('m1').textContent=s?'Masuk sebagai '+s.id+(s.admin?' (admin)':' (bukan admin: tidak bisa mengunggah)'):''}
+showSess();$('outBtn').addEventListener('click',()=>{clearSession();showSess()});
+$('loginBtn').addEventListener('click',async()=>{$('m1').textContent='…';try{await login($('uid').value.trim(),$('upw').value);$('upw').value='';showSess()}catch(e){$('m1').textContent=e.message}});
+/* Pembaca CSV/TSV bertahap, tahan tanda kutip yang terpotong antar potongan. */
+async function streamRows(file,onRow,onProg){const rd=file.stream().pipeThrough(new TextDecoderStream()).getReader();let delim=null,cell='',row=[],q=false,done=0,prevQ=false;
+ for(;;){const {value,done:end}=await rd.read();if(end)break;let s=value;done+=s.length;
+  if(!delim){const first=s.split(/\r?\n/).find(l=>/stand/i.test(l))||s;const c=k=>first.split(k).length;delim=c('\t')>=c(',')&&c('\t')>=c(';')?'\t':c(';')>c(',')?';':','}
+  for(let i=0;i<s.length;i++){const ch=s[i];
+   if(q){if(ch==='"'){if(s[i+1]==='"'){cell+='"';i++}else q=false}else cell+=ch;continue}
+   if(ch==='"'&&cell==='')q=true;else if(ch===delim){row.push(cell);cell=''}else if(ch==='\n'){row.push(cell);cell='';if(onRow(row)===false)return;row=[]}else if(ch!=='\r')cell+=ch}
+  onProg&&onProg(done);await new Promise(r=>setTimeout(r))}
+ if(cell||row.length){row.push(cell);onRow(row)}}
+const isHead=r=>r.some(c=>nk(c)==='stand');
+const skip=r=>!r.length||(r.length===1&&!r[0].trim())||/^(##|\.\.\.)/.test(r[0]);
+async function loadXlsx(){if(!window.XLSX)await new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';s.onload=ok;s.onerror=()=>no(new Error('Perlu internet untuk membaca XLSX'));document.head.appendChild(s)});
+ const wb=XLSX.read(await FILE.arrayBuffer(),{cellDates:true});return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,raw:true,defval:''})}
+let XROWS=null;
+$('file').addEventListener('change',async e=>{FILE=e.target.files[0];XROWS=null;RESULT=null;$('s5').hidden=true;if(!FILE)return;$('m2').textContent=FILE.name+' · '+(FILE.size/1048576).toFixed(1)+' MB · membaca judul…';
+ try{if(/\.xlsx?$/i.test(FILE.name)){if(FILE.size>100*1048576)throw new Error('XLSX terlalu besar. Simpan sebagai CSV/TXT.');XROWS=await loadXlsx();HEAD=XROWS.find(isHead)||[]}
+  else{HEAD=[];await streamRows(FILE.slice(0,4*1048576),r=>{if(!skip(r)&&isHead(r)){HEAD=r;return false}})}
+  if(!HEAD.length)throw new Error('Baris judul dengan kolom "Stand" tidak ditemukan');
+  MAP=autoMap(HEAD);let saved={};try{saved=JSON.parse(localStorage.getItem('rs_map')||'{}')}catch(e){}
+  for(const k in saved){const i=HEAD.findIndex(h=>h===saved[k]);if(i>=0&&MAP[k]<0)MAP[k]=i}
+  drawMap();$('m2').textContent=FILE.name+' · '+HEAD.length+' kolom ditemukan';$('s3').hidden=$('s4').hidden=false}catch(err){$('m2').innerHTML='<span class="err">'+esc(err.message)+'</span>'}});
+function drawMap(){const ms=FIELDS.filter(f=>MAP[f[0]]<0).map(f=>f[1]);$('miss').textContent=ms.length?'Tidak ditemukan ('+ms.length+'): '+ms.join(', '):'Semua kolom ditemukan';const o='<option value="-1">— tidak ada —</option>'+HEAD.map((h,i)=>'<option value="'+i+'">'+esc(h)+'</option>').join('');
+ $('map').innerHTML=FIELDS.map(([k,l])=>'<tr class="'+(REQUIRED.includes(k)?'req':'')+(MAP[k]<0&&REQUIRED.includes(k)?' miss':'')+'"><td>'+esc(l)+'</td><td><select data-k="'+k+'">'+o+'</select></td></tr>').join('');
+ $('map').querySelectorAll('select').forEach(s=>{s.value=String(MAP[s.dataset.k]);s.addEventListener('change',()=>{MAP[s.dataset.k]=+s.value;const sv={};for(const k in MAP)if(MAP[k]>=0)sv[k]=HEAD[MAP[k]];try{localStorage.setItem('rs_map',JSON.stringify(sv))}catch(e){}drawMap()})})}
+const TYPE=Object.fromEntries(FIELDS.map(f=>[f[0],f[3]]));
+function conv(k,v){if(v==null)return '';if(TYPE[k]==='d')return isoDate(v);if(v instanceof Date)return isoDate(v);const s=String(v).trim();if(TYPE[k]==='n'){const n=parseFloat(s.replace(',','.'));return isFinite(n)?String(Math.round(n*100)/100):s}return s}
+$('runBtn').addEventListener('click',async()=>{const miss=REQUIRED.filter(k=>MAP[k]<0).map(k=>FIELDS.find(f=>f[0]===k)[1]);
+ if(miss.length&&!$('m4').dataset.ok){$('m4').innerHTML='<span class="err">Kolom wajib belum dipilih: '+esc(miss.join(', '))+'. Tekan Proses lagi untuk tetap lanjut.</span>';$('m4').dataset.ok=1;return}
+ const cols=KEYS.filter(k=>MAP[k]>=0),idx=cols.map(k=>MAP[k]);const groups=new Map();let n=0,started=false,old48=0,nodate=0;$('runBtn').disabled=true;
+ const add=r=>{if(!started){if(isHead(r))started=true;return}if(skip(r))return;const a=idx.map((i,j)=>conv(cols[j],r[i]));const s=a[cols.indexOf('s')];if(!s)return;
+  const td=a[cols.indexOf('bapT')]||a[cols.indexOf('bap')]||'';if(!td)nodate++;else{const ag=monthsBetween(td,TODAY);if(ag>MAXAGE){old48++;return}}
+  const g=['w','u'].map(k=>MAP[k]>=0?a[cols.indexOf(k)]:'0').join('-')||'0';if(!groups.has(g))groups.set(g,[]);groups.get(g).push(a);n++};
+ try{if(XROWS)XROWS.forEach(add);else await streamRows(FILE,add,d=>{$('pg').value=Math.min(1,d/FILE.size);$('m4').textContent=n.toLocaleString()+' baris…'});
+  const ci=k=>cols.indexOf(k),chunks=[],data={};
+  for(const [g,rows] of [...groups].sort()){const r0=rows[0],meta={w:r0[ci('w')]||'',wn:r0[ci('wn')]||'',u:r0[ci('u')]||'',un:r0[ci('un')]||''};
+   for(let p=0;p*MAXROWS<rows.length;p++){const id=g.replace(/[^A-Za-z0-9-]/g,'_')+(rows.length>MAXROWS?'_'+(p+1):'');const part=rows.slice(p*MAXROWS,(p+1)*MAXROWS);data[id]=JSON.stringify({cols,rows:part});chunks.push({id,...meta,n:part.length})}}
+  RESULT={index:{v:1,updated:new Date().toISOString(),source:FILE.name,cols,chunks},data};$('pg').value=1;
+  const mb=Object.values(data).reduce((s,x)=>s+x.length,0)/1048576;
+  $('m4').textContent=n.toLocaleString()+' baris · '+chunks.length+' bagian (per Wilayah-Unit) · '+mb.toFixed(1)+' MB setelah diringkas'+'\nDilewati (Tgl Tanam > 48 bulan pada '+TODAY+'): '+old48.toLocaleString()+' baris · tanpa Tgl Tanam (tetap diunggah): '+nodate.toLocaleString()+' baris'+(miss.length?'\nTanpa kolom: '+miss.join(', '):'');$('s5').hidden=false}
+ catch(err){$('m4').innerHTML='<span class="err">'+esc(err.message)+'</span>'}finally{$('runBtn').disabled=false}});
+$('upBtn').addEventListener('click',async()=>{const s=getSession();if(!s||!s.admin){$('m5').textContent='Masuk sebagai admin dulu (langkah 1).';return}
+ $('upBtn').disabled=true;try{const ch=RESULT.index.chunks;
+  /* Konfirmasi sebelum mengganti: bandingkan dengan data di server. */
+  const cur=(await api({a:'index',token:s.token})).index,tot=c=>c.reduce((x,y)=>x+y.n,0).toLocaleString()+' baris, '+c.length+' bagian';
+  const oke=confirm('Ganti semua data di server?\n\nDATA SEKARANG:\n'+(cur?(cur.source||'-')+'\n'+tot(cur.chunks)+'\n'+new Date(cur.updated).toLocaleString()+(cur.by?' · '+cur.by:''):'(kosong)')+'\n\nDATA BARU:\n'+(RESULT.index.source||'-')+'\n'+tot(ch));
+  if(!oke){$('m5').textContent='Dibatalkan. Data di server tidak berubah.';return}
+  RESULT.index.by=s.id;for(let i=0;i<ch.length;i++){$('m5').textContent='Mengunggah '+(i+1)+'/'+ch.length+' ('+ch[i].id+')…';await api({a:'put',token:s.token,id:ch[i].id,data:RESULT.data[ch[i].id]})}
+  const j=await api({a:'commit',token:s.token,index:RESULT.index});$('m5').textContent='Selesai. '+ch.length+' bagian diunggah'+(j.removed?', '+j.removed+' bagian lama dihapus':'')+'. HP lapangan akan melihat data baru saat online.'}
+ catch(err){$('m5').innerHTML='<span class="err">Gagal: '+esc(err.message)+'. Tekan Unggah lagi sampai selesai.</span>'}finally{$('upBtn').disabled=false}});
+}
+</script>
+</body>
+</html>
